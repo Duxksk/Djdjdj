@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>그 속았지???</title>
+<style>
+  :root{--bg:#0b0b0b;--fg:#fff;--accent:#ff4d4d}
+  html,body{height:100%;margin:0}
+  body{
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    background: radial-gradient(circle at 30% 30%, #111 0%, #070707 40%, #000 100%);
+    color:var(--fg);
+    font-family: "Noto Sans KR", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+    user-select:none;
+    overflow:hidden;
+  }
+
+  .wrap{
+    text-align:center;
+    transform: translateZ(0);
+  }
+  .big {
+    font-size: clamp(36px, 10vw, 120px);
+    font-weight: 900;
+    letter-spacing: .02em;
+    text-shadow: 0 6px 30px rgba(0,0,0,.7);
+    cursor: pointer;
+  }
+
+  .sub {
+    margin-top: 12px;
+    color: #ddd;
+    opacity: .9;
+    font-size: 16px;
+  }
+
+  /* 깜빡임 / 흔들림 애니 */
+  @keyframes flash {
+    0%{opacity:1}
+    50%{opacity:0.06}
+    100%{opacity:1}
+  }
+  @keyframes shake {
+    0%{transform:translateX(0)}
+    25%{transform:translateX(-8px)}
+    50%{transform:translateX(8px)}
+    75%{transform:translateX(-6px)}
+    100%{transform:translateX(0)}
+  }
+
+  .explode {
+    position: absolute;
+    inset:0;
+    pointer-events:none;
+  }
+
+  .controls {
+    position: fixed;
+    left:12px;
+    bottom:12px;
+    background: rgba(255,255,255,0.04);
+    color:#fff;
+    padding:8px 10px;
+    border-radius:10px;
+    font-size:13px;
+    backdrop-filter: blur(6px);
+  }
+  .controls button {
+    background:none;
+    border:1px solid rgba(255,255,255,0.12);
+    color:inherit;
+    padding:6px 8px;
+    margin-right:6px;
+    border-radius:6px;
+    cursor:pointer;
+  }
+  .controls button:active{transform:translateY(1px)}
+</style>
+</head>
+<body>
+  <div class="wrap" id="wrap" onclick="triggerPrank()" role="button" tabindex="0">
+    <div class="big" id="big">그 속았지???</div>
+    <div class="sub" id="hint">눌러봐—깜짝 놀랄 걸 준비했어</div>
+  </div>
+
+  <div class="explode" id="exploder"></div>
+
+  <div class="controls" id="controls" aria-hidden="false">
+    <button onclick="stopAll(event)">사운드 중지</button>
+    <button onclick="toggleLoop(event)">루프 토글</button>
+    <button onclick="resetPage(event)">초기화</button>
+  </div>
+
+<script>
+/* 안전한 장난용: 브라우저 WebAudio + SpeechSynthesis 조합으로 소리냄.
+   클릭(또는 키보드 엔터/스페이스)로만 작동. 개인정보 수집/피싱 기능 없음.
+*/
+
+let audioCtx = null;
+let playingOsc = null;
+let loopOn = false;
+let isTriggered = false;
+
+function ensureAudio() {
+  if (!audioCtx) {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  }
+}
+
+/* 간단한 '섬찟한' 효과음: 톤 + 화이트 노이즈 + 빠른 필터 스윕 */
+function playScare(duration = 1600) {
+  ensureAudio();
+  const ctx = audioCtx;
+  const now = ctx.currentTime;
+
+  // 노이즈 (sizzle)
+  const bufferSize = 2 * ctx.sampleRate;
+  const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+  const output = noiseBuffer.getChannelData(0);
+  for (let i = 0; i < bufferSize; i++) output[i] = (Math.random()*2 - 1) * Math.exp(-i/ (bufferSize/1.2));
+
+  const noise = ctx.createBufferSource();
+  noise.buffer = noiseBuffer;
+  const noiseFilt = ctx.createBiquadFilter();
+  noiseFilt.type = "highpass";
+  noiseFilt.frequency.setValueAtTime(800, now);
+  noise.connect(noiseFilt);
+
+  const noiseGain = ctx.createGain();
+  noiseGain.gain.setValueAtTime(0.5, now);
+  noiseFilt.connect(noiseGain);
+
+  // 톤(저음)
+  const osc = ctx.createOscillator();
+  osc.type = 'sawtooth';
+  osc.frequency.setValueAtTime(120, now);
+  osc.frequency.exponentialRampToValueAtTime(600, now + duration/2000);
+
+  const toneGain = ctx.createGain();
+  toneGain.gain.setValueAtTime(0.0001, now);
+  toneGain.gain.exponentialRampToValueAtTime(0.9, now + 0.06);
+  toneGain.gain.exponentialRampToValueAtTime(0.0001, now + duration/1000);
+
+  // master
+  const master = ctx.createGain();
+  master.gain.setValueAtTime(0.9, now);
+
+  noiseGain.connect(master);
+  osc.connect(toneGain);
+  toneGain.connect(master);
+
+  master.connect(ctx.destination);
+
+  noise.start(now);
+  osc.start(now);
+  noise.stop(now + duration/1000 + 0.05);
+  osc.stop(now + duration/1000 + 0.05);
+
+  playingOsc = { osc, noise, master };
+}
+
+/* TTS로 "ㅋㅋ 속았지?" 말하게 함 (디바이스 음성 사용) */
+function speakText(text="ㅋㅋ 속았지??") {
+  if (!("speechSynthesis" in window)) return;
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "ko-KR";
+  u.rate = 1.0;
+  u.pitch = 1.2;
+  window.speechSynthesis.cancel();
+  window.speechSynthesis.speak(u);
+}
+
+/* 잠깐 화면 효과 (깜빡임 + 흔들림 + confetti-ish) */
+function doVisual() {
+  const big = document.getElementById('big');
+  big.style.animation = 'flash 0.55s linear 0s 3, shake 0.55s linear 0s 1';
+  // 간단한 색번짐
+  big.style.color = '#fff';
+  setTimeout(()=> {
+    big.style.color = '#ffdf5c';
+  }, 250);
+
+  // 작은 'confetti' 점 생성
+  const expl = document.getElementById('exploder');
+  for (let i=0;i<18;i++){
+    const d = document.createElement('div');
+    const size = Math.random()*10 + 6;
+    d.style.position='absolute';
+    d.style.left = (50 + (Math.random()*160-80)) + '%';
+    d.style.top = (50 + (Math.random()*160-80)) + '%';
+    d.style.width = size+'px';
+    d.style.height = size+'px';
+    d.style.borderRadius='3px';
+    d.style.opacity='0.95';
+    d.style.transform = 'translate(-50%,-50%) rotate('+ (Math.random()*360) +'deg)';
+    d.style.background = ['#ff4d4d','#ffd24d','#4de6ff','#8cff66','#ff7bff'][Math.floor(Math.random()*5)];
+    d.style.boxShadow='0 4px 10px rgba(0,0,0,0.35)';
+    expl.appendChild(d);
+    // 애니메이션
+    const dx = (Math.random()*400 - 200) + 'px';
+    const dy = (Math.random()*400 - 200) + 'px';
+    d.animate([
+      { transform: d.style.transform + ' translate(0,0) scale(1)', opacity:1 },
+      { transform: d.style.transform + ' translate('+dx+','+dy+') scale(.3)', opacity:0 }
+    ], { duration: 900 + Math.random()*700, easing:'cubic-bezier(.2,.8,.2,1)'});
+    setTimeout(()=> d.remove(), 1700);
+  }
+}
+
+function triggerPrank() {
+  if (isTriggered && !loopOn) {
+    // 이미 한 번 터치한 상태라면 다시 놀래키지 않음(루프 아닐때)
+    return;
+  }
+  isTriggered = true;
+  // 시각효과
+  doVisual();
+  // 말하기
+  speakText('속았지? ㅋㅋ');
+  // 효과음
+  playScare(1400);
+
+  // 진동 (모바일)
+  if (navigator.vibrate) navigator.vibrate([120,80,60]);
+
+  // 반복 루프면 주기적 효과
+  if (loopOn) {
+    // 이미 실행중이면 종료
+    if (window._loopInterval) clearInterval(window._loopInterval);
+    window._loopInterval = setInterval(()=> {
+      doVisual();
+      speakText('또 속았다~');
+      playScare(1000);
+      if (navigator.vibrate) navigator.vibrate([90,40]);
+    }, 3000);
+  }
+}
+
+/* 컨트롤들 */
+function stopAll(e){
+  if(e) e.stopPropagation();
+  if (audioCtx) {
+    try {
+      audioCtx.close();
+    } catch {}
+    audioCtx = null;
+  }
+  if (window.speechSynthesis) window.speechSynthesis.cancel();
+  if (window._loopInterval) { clearInterval(window._loopInterval); window._loopInterval = null; }
+  isTriggered = false;
+  // 간단한 화면 리셋
+  const expl = document.getElementById('exploder');
+  expl.innerHTML = '';
+  const big = document.getElementById('big');
+  big.style.animation = '';
+  big.style.color = '';
+}
+
+function toggleLoop(e){
+  e.stopPropagation();
+  loopOn = !loopOn;
+  e.target.textContent = loopOn ? '루프: 켜짐' : '루프 토글';
+  if (loopOn && isTriggered) {
+    triggerPrank();
+  } else {
+    if (window._loopInterval) { clearInterval(window._loopInterval); window._loopInterval = null; }
+  }
+}
+
+function resetPage(e){
+  e.stopPropagation();
+  stopAll();
+  // 애니메이션으로 잠깐 플래시
+  const hint = document.getElementById('hint');
+  hint.textContent = '다시 눌러서 장난쳐봐';
+  const big = document.getElementById('big');
+  big.textContent = '그 속았지???';
+}
+
+/* 키보드로도 작동하게 (접근성) */
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter' || ev.key === ' '){
+    ev.preventDefault();
+    triggerPrank();
+  }
+});
+</script>
+</body>
+</html>
